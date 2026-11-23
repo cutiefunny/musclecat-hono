@@ -1,9 +1,16 @@
 import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import { streamSSE } from 'hono/streaming'
-import { GoogleGenAI } from '@google/genai'
+import { GoogleGenAI, ThinkingLevel } from '@google/genai'
 
 const app = new Hono()
+
+const LLM_MODEL = 'gemini-4-hydrogen'
+const LLM_CONFIG = {
+  thinkingConfig: {
+    thinkingLevel: ThinkingLevel.LOW,
+  },
+}
 
 // CORS 허용
 app.use('/*', cors())
@@ -27,8 +34,9 @@ app.post('/api/chat', async (c) => {
 
   const ai = new GoogleGenAI({ apiKey })
   const response = await ai.models.generateContent({
-    model: 'gemini-2.5-flash',
+    model: LLM_MODEL,
     contents: prompt,
+    config: LLM_CONFIG,
   })
 
   return c.json({ reply: response.text })
@@ -48,8 +56,9 @@ app.post('/api/chat/stream', async (c) => {
 
   const ai = new GoogleGenAI({ apiKey })
   const stream = await ai.models.generateContentStream({
-    model: 'gemini-2.5-flash',
+    model: LLM_MODEL,
     contents: prompt,
+    config: LLM_CONFIG,
   })
 
   return streamSSE(c, async (sse) => {

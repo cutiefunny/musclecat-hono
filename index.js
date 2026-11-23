@@ -6,6 +6,7 @@ import { GoogleGenAI, ThinkingLevel } from '@google/genai'
 const app = new Hono()
 
 const LLM_MODEL = 'gemini-4-hydrogen'
+const LLM_LITE_MODEL = 'gemini-2.5-flash-lite'
 const LLM_CONFIG = {
   thinkingConfig: {
     thinkingLevel: ThinkingLevel.LOW,
@@ -37,6 +38,27 @@ app.post('/api/chat', async (c) => {
     model: LLM_MODEL,
     contents: prompt,
     config: LLM_CONFIG,
+  })
+
+  return c.json({ reply: response.text })
+})
+
+// LLM 최저가 모델(Lite) JSON 응답
+app.post('/api/chat/lite', async (c) => {
+  const { prompt } = await c.req.json().catch(() => ({}))
+  if (!prompt || typeof prompt !== 'string') {
+    return c.json({ error: 'prompt is required' }, 400)
+  }
+
+  const apiKey = c.env.GOOGLE_API_KEY
+  if (!apiKey) {
+    return c.json({ error: 'GOOGLE_API_KEY is not configured' }, 500)
+  }
+
+  const ai = new GoogleGenAI({ apiKey })
+  const response = await ai.models.generateContent({
+    model: LLM_LITE_MODEL,
+    contents: prompt,
   })
 
   return c.json({ reply: response.text })

@@ -47,6 +47,43 @@ app.get('/api/products', async (c) => {
   }
 })
 
+function buildMatchedDocuments(documents, matchedIds) {
+  const matchedSet = new Set(matchedIds.map(String))
+  const metaKeys = new Set(['id', 'createTime', 'updateTime'])
+  const result = []
+
+  for (const doc of documents) {
+    if (matchedSet.has(String(doc.id))) {
+      result.push(doc)
+      continue
+    }
+
+    const matchedFields = {}
+    let hasMatch = false
+
+    for (const [key, val] of Object.entries(doc)) {
+      if (metaKeys.has(key)) continue
+      const barcodeMatch =
+        val && typeof val === 'object' && val.barcode !== undefined && matchedSet.has(String(val.barcode))
+      if (matchedSet.has(key) || barcodeMatch) {
+        matchedFields[key] = val
+        hasMatch = true
+      }
+    }
+
+    if (hasMatch) {
+      result.push({
+        id: doc.id,
+        ...matchedFields,
+        createTime: doc.createTime,
+        updateTime: doc.updateTime,
+      })
+    }
+  }
+
+  return result
+}
+
 // prompt와 관련된 제품 검색 (LLM 기반)
 app.post('/api/product', async (c) => {
   const { prompt } = await c.req.json().catch(() => ({}))
@@ -66,47 +103,88 @@ app.post('/api/product', async (c) => {
     return c.json({ error: errBody.error || 'Failed to fetch products' }, productsRes.status)
   }
 
-  const { documents = [] } = await productsRes.json()
+  const { documents = [], fields = [] } = await productsRes.json()
   if (documents.length === 0) {
     return c.json({ prompt, count: 0, products: [] })
   }
 
-  const compactProducts = documents.map(({ createTime, updateTime, ...rest }) => rest)
+  const productNames =
+    fields.length > 0
+      ? fields
+      : Array.from(
+        new Set(
+          documents.flatMap((doc) =>
+            Object.keys(doc).filter((k) => k !== 'id' && k !== 'createTime' && k !== 'updateTime')
+          )
+        )
+      )
 
-  const ai = new GoogleGenAI({ apiKey })
-  const response = await ai.models.generateContent({
-    model: LLM_MODEL,
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { apiVersion: 'v1beta' },
+  })
+
+  // 1단계: 프롬프트에서 찾고자 하는 제품명 추출
+  const extractResponse = await ai.models.generateContent({
+    model: LLM_LITE_MODEL,
     contents: [
-      '아래 제품 목록(JSON)에서 사용자 요청(prompt)과 관련된 제품들을 찾아 관련도 순으로 id 목록을 반환하세요.',
-      '반드시 주어진 목록에 존재하는 id만 포함하고, 관련 제품이 없으면 빈 배열([])을 반환하세요.',
-      '응답은 반드시 다음 JSON 형식으로만 출력하세요: {"matchedIds": ["id1", "id2"], "reason": "선정 이유 요약"}',
+      '사용자 요청(prompt)에서 찾고자 하는 핵심 제품명을 추출하세요.',
+      '응답은 반드시 다음 JSON 형식으로만 출력하세요: {"targetProduct": "추출한 제품명"}',
       '',
       `사용자 요청: ${prompt}`,
-      `제품 목록: ${JSON.stringify(compactProducts)}`,
     ].join('\n'),
     config: {
-      ...LLM_CONFIG,
       responseMimeType: 'application/json',
     },
   })
 
-  let parsed = { matchedIds: [], reason: '' }
+  let extracted = { targetProduct: '' }
   try {
-    parsed = JSON.parse(response.text || '{}')
+    extracted = JSON.parse(extractResponse.text || '{}')
   } catch {
-    parsed = { matchedIds: [], reason: '' }
+    extracted = { targetProduct: '' }
   }
+  const targetProduct = (extracted.targetProduct || '').trim() || prompt
+  console.log('[1단계 - 제품명 추출 결과]', { prompt, targetProduct, raw: extractResponse.text })
 
-  const docMap = new Map(documents.map((doc) => [doc.id, doc]))
-  const matchedIds = Array.isArray(parsed.matchedIds) ? parsed.matchedIds : []
-  const matchedProducts = matchedIds.map((id) => docMap.get(id)).filter(Boolean)
+  // 2단계: 카테고리 없이 개별 제품명 목록만으로 유사 제품 매칭
+  const matchResponse = await ai.models.generateContent({
+    model: LLM_LITE_MODEL,
+    contents: [
+      '아래 개별 제품명 목록(JSON 배열)에서 대상 제품명과 일치하거나 관련된 제품명만 골라 반환하세요.',
+      '대상 제품명과 정확히 일치하거나 유사도가 매우 높은 제품이 있는 경우(예: "반팔 티셔츠" -> "면 반팔 티셔츠", "오버핏 반팔 티셔츠", "운동복 반팔 티셔츠"), 다른 덜 관련된 제품은 제외하고 그 제품(들)만 matchedNames에 포함하세요.',
+      '반드시 주어진 목록에 존재하는 제품명 문자열을 그대로 포함하고, 관련 제품이 없으면 빈 배열([])을 반환하세요.',
+      '응답은 반드시 다음 JSON 형식으로만 출력하세요: {"matchedNames": ["제품명1", "제품명2"], "reason": "선정 이유 요약"}',
+      '',
+      `대상 제품명: ${targetProduct}`,
+      `개별 제품명 목록: ${JSON.stringify(productNames)}`,
+    ].join('\n'),
+    config: {
+      responseMimeType: 'application/json',
+    },
+  })
 
-  return c.json({
+  let parsed = { matchedNames: [], reason: '' }
+  try {
+    parsed = JSON.parse(matchResponse.text || '{}')
+  } catch {
+    parsed = { matchedNames: [], reason: '' }
+  }
+  console.log('[2단계 - 제품 매칭 결과]', { targetProduct, parsed })
+
+  const matchedNames = Array.isArray(parsed.matchedNames) ? [...new Set(parsed.matchedNames.map(String))] : []
+  const matchedProducts = buildMatchedDocuments(documents, matchedNames)
+
+  const responseBody = {
     prompt,
+    targetProduct,
     count: matchedProducts.length,
     reason: parsed.reason || '',
     products: matchedProducts,
-  })
+  }
+  console.log('[최종 응답]', responseBody)
+
+  return c.json(responseBody)
 })
 
 // Firestore Readonly 조회
@@ -149,7 +227,10 @@ app.post('/api/chat', async (c) => {
     return c.json({ error: 'GOOGLE_API_KEY is not configured' }, 500)
   }
 
-  const ai = new GoogleGenAI({ apiKey })
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { apiVersion: 'v1beta' },
+  })
   const response = await ai.models.generateContent({
     model: LLM_MODEL,
     contents: prompt,
@@ -171,7 +252,10 @@ app.post('/api/chat/lite', async (c) => {
     return c.json({ error: 'GOOGLE_API_KEY is not configured' }, 500)
   }
 
-  const ai = new GoogleGenAI({ apiKey })
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { apiVersion: 'v1beta' },
+  })
   const response = await ai.models.generateContent({
     model: LLM_LITE_MODEL,
     contents: prompt,
@@ -192,7 +276,10 @@ app.post('/api/chat/stream', async (c) => {
     return c.json({ error: 'GOOGLE_API_KEY is not configured' }, 500)
   }
 
-  const ai = new GoogleGenAI({ apiKey })
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { apiVersion: 'v1beta' },
+  })
   const stream = await ai.models.generateContentStream({
     model: LLM_MODEL,
     contents: prompt,

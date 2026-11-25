@@ -3,6 +3,7 @@ import { cors } from 'hono/cors'
 import { streamSSE } from 'hono/streaming'
 import { GoogleGenAI, ThinkingLevel } from '@google/genai'
 import { getDocument, listAllDocuments, listDocuments } from './firestore.js'
+import { sendSolapiMessage } from './solapi.js'
 
 const app = new Hono()
 
@@ -185,6 +186,172 @@ app.post('/api/product', async (c) => {
   console.log('[최종 응답]', responseBody)
 
   return c.json(responseBody)
+})
+
+// 질문 판별 후 답변 생성 (2단계 LLM 호출)
+app.post('/api/answer', async (c) => {
+  const { prompt, category: reqCategory } = await c.req.json().catch(() => ({}))
+  if (!prompt || typeof prompt !== 'string') {
+    return c.json({ error: 'prompt is required' }, 400)
+  }
+
+  const apiKey = c.env.GOOGLE_API_KEY
+  if (!apiKey) {
+    return c.json({ error: 'GOOGLE_API_KEY is not configured' }, 500)
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: { apiVersion: 'v1beta' },
+  })
+
+  if (reqCategory === 'call') {
+    const confirmResponse = await ai.models.generateContent({
+      model: LLM_LITE_MODEL,
+      contents: [
+        '"사장님을 불러드릴까요?"라는 질문에 대한 사용자의 답변(prompt)이 긍정(불러달라는 뜻)인지 부정(안 불러도 된다는 뜻)인지 판별하세요.',
+        '응답은 반드시 다음 JSON 형식으로만 출력하세요: {"affirmative": true, "reason": "판별 이유"}',
+        '',
+        `사용자 답변: ${prompt}`,
+      ].join('\n'),
+      config: {
+        responseMimeType: 'application/json',
+      },
+    })
+
+    let confirmed = { affirmative: false, reason: '' }
+    try {
+      confirmed = JSON.parse(confirmResponse.text || '{}')
+    } catch {
+      confirmed = { affirmative: false, reason: '' }
+    }
+    const isAffirmative = Boolean(confirmed.affirmative)
+    let answer = '알겠다냥! 필요한 게 있으면 언제든 얘기하라냥!'
+
+    if (isAffirmative) {
+      answer = '사장님을 호출했다냥! 급하면 전화하라냥!'
+      console.log('[Solapi 발송 시도]', {
+        hasApiKey: Boolean(c.env.SOLAPI_API_KEY),
+        hasSecretKey: Boolean(c.env.SOLAPI_SECRET_KEY),
+      })
+      try {
+        const solapiResult = await sendSolapiMessage(c.env, {
+          to: '01083151379',
+          from: '01083151379',
+          kakaoOptions: {
+            pfId: 'KA01PF251023155453466zUYSFWha1ci',
+            templateId: 'KA01TP251023175627378FUOi9NrdvXQ',
+            variables: {
+              '#{운세}': '매장에서 호출이 발생했습니다!',
+            },
+          },
+        })
+        console.log('[Solapi 발송 성공]', solapiResult)
+      } catch (err) {
+        console.error('[Solapi 발송 실패]', err?.message || err, err)
+      }
+    }
+
+    console.log('[answer - call 긍정/부정 판별 결과]', {
+      prompt,
+      affirmative: isAffirmative,
+      reason: confirmed.reason || '',
+      answer,
+    })
+
+    return c.json({
+      prompt,
+      category: 'complete',
+      reason: confirmed.reason || '',
+      answer,
+    })
+  }
+
+  // 1단계: 프롬프트 의도 분류 (hello, who, how, what, call, etc)
+  const VALID_CATEGORIES = new Set(['hello', 'who', 'how', 'what', 'call', 'etc'])
+  const judgeResponse = await ai.models.generateContent({
+    model: LLM_LITE_MODEL,
+    contents: [
+      '사용자 입력(prompt)을 아래 6가지 분류(category) 중 하나로 분류하세요.',
+      '- hello: 인사, 안부 (예: "안녕", "반가워", "잘 지내?")',
+      '- who: 정체, 소개, 누구인지 묻는 질문 (예: "넌 누구야?", "여기 뭐하는 곳이야?")',
+      '- how: 방법, 이용법, 상태, 어떻게 하는지 묻는 질문 (예: "어떻게 사?", "운동 어떻게 해?")',
+      '- what: 제품, 정보, 추천 등 무엇인지 묻는 질문 (예: "뭐 팔아?", "추천해줘")',
+      '- call: 사장을 찾는 경우 (예: "사장님", "사장 어딨어?", "사장 불러줘")',
+      '- etc: 위 5가지에 해당하지 않는 기타 입력 (단순 감탄사, 의미 없는 문자열, 답변이 불필요한 혼잣말 등)',
+      '응답은 반드시 다음 JSON 형식으로만 출력하세요: {"category": "hello", "reason": "분류 이유"}',
+      '',
+      `사용자 입력: ${prompt}`,
+    ].join('\n'),
+    config: {
+      responseMimeType: 'application/json',
+    },
+  })
+
+  let judged = { category: 'etc', reason: '' }
+  try {
+    judged = JSON.parse(judgeResponse.text || '{}')
+  } catch {
+    judged = { category: 'etc', reason: '' }
+  }
+  const category = VALID_CATEGORIES.has(judged.category) ? judged.category : 'etc'
+  console.log('[answer 1단계 - 분류 결과]', { prompt, category, reason: judged.reason || '' })
+
+  if (category === 'etc') {
+    return c.json({
+      prompt,
+      category,
+      reason: judged.reason || '',
+      answer: null,
+    })
+  }
+
+  if (category === 'call') {
+    const answer = '사장님 찾냥? 냐사장을 불러줄까냥?'
+    console.log('[answer 2단계 - 답변 생성 결과]', { prompt, category, answer })
+    return c.json({
+      prompt,
+      category,
+      reason: judged.reason || '',
+      answer,
+    })
+  }
+
+  // 2단계: 분류별 답변 생성 (etc 제외 모두 답변)
+  let answerContents = prompt
+  if (category === 'what') {
+    const productsRes = await app.request('/api/products', {}, c.env)
+    if (productsRes.ok) {
+      const { documents = [] } = await productsRes.json()
+      const compactProducts = documents.map(({ createTime, updateTime, ...rest }) => rest)
+      answerContents = [
+        '아래는 우리 소품점에서 실제로 판매 중인 제품 목록(JSON)이야. 이 목록을 참고해서 손님의 질문에 정확하게 답변해.',
+        '목록에 없는 제품은 없다고 솔직하게 말해줘.',
+        '',
+        `제품 목록: ${JSON.stringify(compactProducts)}`,
+        `손님 질문: ${prompt}`,
+      ].join('\n')
+    }
+  }
+
+  const answerResponse = await ai.models.generateContent({
+    model: LLM_LITE_MODEL,
+    contents: answerContents,
+    config: {
+      systemInstruction:
+        '너는 근육고양이잡화점의 운영을 돕는 근육고양이봇이야. 듬직하고 친근한 근육고양이 캐릭터에 맞게 항상 냥냥체 반말로 간결하게 답변해. 이모티콘은 사용하지 마.',
+    },
+  })
+
+  const answer = answerResponse.text || ''
+  console.log('[answer 2단계 - 답변 생성 결과]', { prompt, category, answer })
+
+  return c.json({
+    prompt,
+    category,
+    reason: judged.reason || '',
+    answer,
+  })
 })
 
 // Firestore Readonly 조회

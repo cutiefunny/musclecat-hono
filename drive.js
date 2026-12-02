@@ -1,0 +1,182 @@
+import { Hono } from 'hono';
+import { cors } from 'hono/cors';
+
+const drive = new Hono();
+
+// CORS 설정
+drive.use(
+  '/*',
+  cors({
+    origin: '*',
+    allowMethods: ['GET', 'POST', 'DELETE', 'OPTIONS'],
+    allowHeaders: ['Content-Type', 'Authorization'],
+  })
+);
+
+// 관리자 인증 미들웨어
+drive.use('/admin/*', async (c, next) => {
+  const authHeader = c.req.header('Authorization');
+  const expected = `Bearer ${c.env.ADMIN_PASSWORD}`;
+
+  if (!authHeader || authHeader !== expected) {
+    return c.json({ error: '관리자 비밀번호가 올바르지 않습니다.' }, 401);
+  }
+  await next();
+});
+
+// Refresh Token으로 단기 Access Token 발급
+async function getAccessToken(env) {
+  const res = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      client_id: env.GOOGLE_CLIENT_ID,
+      client_secret: env.GOOGLE_CLIENT_SECRET,
+      refresh_token: env.GOOGLE_REFRESH_TOKEN,
+      grant_type: 'refresh_token',
+    }),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Google OAuth 토큰 갱신 실패: ${errText}`);
+  }
+
+  const data = await res.json();
+  return data.access_token;
+}
+
+// 1. 공개 파일 목록 조회 (GET /api/files)
+drive.get('/files', async (c) => {
+  try {
+    const accessToken = await getAccessToken(c.env);
+    const folderId = c.env.GOOGLE_DRIVE_FOLDER_ID;
+
+    const query = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
+    const fields = encodeURIComponent('files(id, name, size, mimeType, modifiedTime)');
+    const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&orderBy=modifiedTime%20desc&pageSize=100`;
+
+    const res = await fetch(url, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      return c.json({ error: `드라이브 목록 조회 실패: ${errText}` }, res.status);
+    }
+
+    const data = await res.json();
+    return c.json({ files: data.files || [] });
+  } catch (err) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+// 2. Resumable Upload 세션 URL 발급 (POST /api/admin/upload-init)
+drive.post('/admin/upload-init', async (c) => {
+  try {
+    const { fileName, mimeType, origin } = await c.req.json();
+    if (!fileName) {
+      return c.json({ error: 'fileName이 필요합니다.' }, 400);
+    }
+
+    const accessToken = await getAccessToken(c.env);
+    const folderId = c.env.GOOGLE_DRIVE_FOLDER_ID;
+
+    const headers = {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json; charset=UTF-8',
+      'X-Upload-Content-Type': mimeType || 'application/octet-stream',
+    };
+
+    if (origin) {
+      headers['Origin'] = origin;
+    }
+
+    const res = await fetch(
+      'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable',
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          name: fileName,
+          parents: [folderId],
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text();
+      return c.json({ error: `업로드 세션 생성 실패: ${errText}` }, res.status);
+    }
+
+    const uploadUrl = res.headers.get('Location');
+    if (!uploadUrl) {
+      return c.json({ error: '업로드 URL(Location)을 받지 못했습니다.' }, 500);
+    }
+
+    return c.json({ uploadUrl });
+  } catch (err) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+// 3. 공개 읽기 권한 부여 (POST /api/admin/publish)
+drive.post('/admin/publish', async (c) => {
+  try {
+    const { fileId } = await c.req.json();
+    if (!fileId) {
+      return c.json({ error: 'fileId가 필요합니다.' }, 400);
+    }
+
+    const accessToken = await getAccessToken(c.env);
+
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${fileId}/permissions`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          role: 'reader',
+          type: 'anyone',
+        }),
+      }
+    );
+
+    if (!res.ok) {
+      const errText = await res.text();
+      return c.json({ error: `공개 권한 설정 실패: ${errText}` }, res.status);
+    }
+
+    return c.json({ success: true, fileId });
+  } catch (err) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+// 4. 파일 영구 삭제 (DELETE /api/admin/files/:id)
+drive.delete('/admin/files/:id', async (c) => {
+  try {
+    const fileId = c.req.param('id');
+    const accessToken = await getAccessToken(c.env);
+
+    const res = await fetch(`https://www.googleapis.com/drive/v3/files/${fileId}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      return c.json({ error: `파일 삭제 실패: ${errText}` }, res.status);
+    }
+
+    return c.json({ success: true, fileId });
+  } catch (err) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+export default drive;

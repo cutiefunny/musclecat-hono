@@ -4,6 +4,7 @@ import { streamSSE } from 'hono/streaming'
 import { GoogleGenAI, ThinkingLevel } from '@google/genai'
 import { getDocument, listAllDocuments, listDocuments } from './firestore.js'
 import { sendSolapiMessage } from './solapi.js'
+import drive from './drive.js';
 
 const app = new Hono()
 
@@ -14,6 +15,8 @@ const LLM_CONFIG = {
     thinkingLevel: ThinkingLevel.LOW,
   },
 }
+
+app.route('/api', drive);
 
 // CORS 허용
 app.use('/*', cors())

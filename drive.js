@@ -13,16 +13,16 @@ drive.use(
   })
 );
 
-// 관리자 인증 미들웨어
-drive.use('/admin/*', async (c, next) => {
-  const authHeader = c.req.header('Authorization');
-  const expected = `Bearer ${c.env.ADMIN_PASSWORD}`;
-
-  if (!authHeader || authHeader !== expected) {
-    return c.json({ error: '관리자 비밀번호가 올바르지 않습니다.' }, 401);
-  }
-  await next();
-});
+// TODO: 추후 권한 설정 도입 시 인증 미들웨어 복구/교체
+// drive.use('/admin/*', async (c, next) => {
+//   const authHeader = c.req.header('Authorization');
+//   const expected = `Bearer ${c.env.ADMIN_PASSWORD}`;
+//
+//   if (!authHeader || authHeader !== expected) {
+//     return c.json({ error: '관리자 비밀번호가 올바르지 않습니다.' }, 401);
+//   }
+//   await next();
+// });
 
 // Refresh Token으로 단기 Access Token 발급
 async function getAccessToken(env) {

@@ -56,9 +56,14 @@ drive.get('/files', async (c) => {
     const fields = encodeURIComponent('files(id, name, size, mimeType, modifiedTime)');
     const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&orderBy=modifiedTime%20desc&pageSize=100`;
 
-    const res = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
+    const [res, aboutRes] = await Promise.all([
+      fetch(url, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }),
+      fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }).catch(() => null),
+    ]);
 
     if (!res.ok) {
       const errText = await res.text();
@@ -66,7 +71,13 @@ drive.get('/files', async (c) => {
     }
 
     const data = await res.json();
-    return c.json({ files: data.files || [] });
+    let storageQuota = null;
+    if (aboutRes && aboutRes.ok) {
+      const aboutData = await aboutRes.json().catch(() => null);
+      storageQuota = aboutData?.storageQuota || null;
+    }
+
+    return c.json({ files: data.files || [], storageQuota });
   } catch (err) {
     return c.json({ error: err.message }, 500);
   }

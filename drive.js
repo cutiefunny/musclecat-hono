@@ -53,31 +53,43 @@ drive.get('/files', async (c) => {
     const folderId = c.env.GOOGLE_DRIVE_FOLDER_ID;
 
     const query = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-    const fields = encodeURIComponent('files(id, name, size, mimeType, modifiedTime)');
-    const url = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&orderBy=modifiedTime%20desc&pageSize=100`;
+    const fields = encodeURIComponent('nextPageToken, files(id, name, size, mimeType, modifiedTime)');
+    const baseUrl = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&orderBy=modifiedTime%20desc&pageSize=1000`;
 
-    const [res, aboutRes] = await Promise.all([
-      fetch(url, {
+    const aboutPromise = fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    }).catch(() => null);
+
+    const allFiles = [];
+    let pageToken = '';
+    do {
+      const url = pageToken
+        ? `${baseUrl}&pageToken=${encodeURIComponent(pageToken)}`
+        : baseUrl;
+      const res = await fetch(url, {
         headers: { Authorization: `Bearer ${accessToken}` },
-      }),
-      fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {
-        headers: { Authorization: `Bearer ${accessToken}` },
-      }).catch(() => null),
-    ]);
+      });
 
-    if (!res.ok) {
-      const errText = await res.text();
-      return c.json({ error: `드라이브 목록 조회 실패: ${errText}` }, res.status);
-    }
+      if (!res.ok) {
+        const errText = await res.text();
+        return c.json({ error: `드라이브 목록 조회 실패: ${errText}` }, res.status);
+      }
 
-    const data = await res.json();
+      const data = await res.json();
+      if (Array.isArray(data.files)) {
+        allFiles.push(...data.files);
+      }
+      pageToken = data.nextPageToken || '';
+    } while (pageToken);
+
+    const aboutRes = await aboutPromise;
     let storageQuota = null;
     if (aboutRes && aboutRes.ok) {
       const aboutData = await aboutRes.json().catch(() => null);
       storageQuota = aboutData?.storageQuota || null;
     }
 
-    return c.json({ files: data.files || [], storageQuota });
+    return c.json({ files: allFiles, storageQuota });
   } catch (err) {
     return c.json({ error: err.message }, 500);
   }

@@ -226,4 +226,130 @@ drive.get('/worldcup/:id', async (c) => {
   }
 });
 
+// 6. 월드컵 통계 조회/기록 (.__wc_stats.json)
+const STATS_FILENAME = '.__wc_stats.json';
+
+async function findStatsFileId(accessToken, folderId) {
+  const q = encodeURIComponent(
+    `'${folderId}' in parents and name = '${STATS_FILENAME}' and trashed = false`
+  );
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id)&pageSize=1`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!res.ok) return null;
+  const data = await res.json();
+  return data.files?.[0]?.id || null;
+}
+
+async function readStats(accessToken, fileId) {
+  if (!fileId) return {};
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+    { headers: { Authorization: `Bearer ${accessToken}` } }
+  );
+  if (!res.ok) return {};
+  return await res.json().catch(() => ({}));
+}
+
+async function writeStats(accessToken, folderId, existingFileId, statsObj) {
+  const body = JSON.stringify(statsObj);
+  if (existingFileId) {
+    await fetch(
+      `https://www.googleapis.com/upload/drive/v3/files/${encodeURIComponent(existingFileId)}?uploadType=media`,
+      {
+        method: 'PATCH',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body,
+      }
+    );
+    return existingFileId;
+  }
+
+  const boundary = 'wc_stats_boundary';
+  const metadata = JSON.stringify({
+    name: STATS_FILENAME,
+    parents: [folderId],
+    mimeType: 'application/json',
+  });
+  const multipart =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+    `--${boundary}\r\nContent-Type: application/json\r\n\r\n${body}\r\n` +
+    `--${boundary}--`;
+
+  const res = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipart,
+    }
+  );
+  if (!res.ok) return null;
+  const created = await res.json().catch(() => null);
+  return created?.id || null;
+}
+
+function getTop3(stats) {
+  return Object.entries(stats)
+    .map(([id, v]) => ({
+      id,
+      picks: Number(v?.picks) || 0,
+      wins: Number(v?.wins) || 0,
+      title: v?.title || '',
+    }))
+    .filter((item) => item.picks > 0)
+    .sort((a, b) => b.picks - a.picks || b.wins - a.wins)
+    .slice(0, 3);
+}
+
+drive.get('/worldcup-stats', async (c) => {
+  try {
+    const accessToken = await getAccessToken(c.env);
+    const folderId = c.env.GOOGLE_DRIVE_FOLDER_ID;
+    const fileId = await findStatsFileId(accessToken, folderId);
+    const stats = await readStats(accessToken, fileId);
+    return c.json({ top3: getTop3(stats), stats });
+  } catch (err) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
+drive.post('/worldcup-stats', async (c) => {
+  try {
+    const { picks = {}, winnerId = '', titles = {} } = await c.req.json();
+    const accessToken = await getAccessToken(c.env);
+    const folderId = c.env.GOOGLE_DRIVE_FOLDER_ID;
+    const fileId = await findStatsFileId(accessToken, folderId);
+    const stats = await readStats(accessToken, fileId);
+
+    for (const [id, count] of Object.entries(picks)) {
+      const add = Number(count) || 0;
+      if (!id || add <= 0) continue;
+      const cur = stats[id] || { picks: 0, wins: 0, title: '' };
+      cur.picks = (Number(cur.picks) || 0) + add;
+      if (titles[id]) cur.title = titles[id];
+      stats[id] = cur;
+    }
+
+    if (winnerId) {
+      const cur = stats[winnerId] || { picks: 0, wins: 0, title: '' };
+      cur.wins = (Number(cur.wins) || 0) + 1;
+      if (titles[winnerId]) cur.title = titles[winnerId];
+      stats[winnerId] = cur;
+    }
+
+    await writeStats(accessToken, folderId, fileId, stats);
+    return c.json({ top3: getTop3(stats) });
+  } catch (err) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
 export default drive;

@@ -202,4 +202,28 @@ drive.delete('/admin/files/:id', async (c) => {
   }
 });
 
+// 5. 커스텀 월드컵 JSON 조회 (GET /api/worldcup/:id)
+drive.get('/worldcup/:id', async (c) => {
+  try {
+    const fileId = c.req.param('id');
+    const accessToken = await getAccessToken(c.env);
+
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(fileId)}?alt=media`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      }
+    );
+
+    if (!res.ok) {
+      return c.json({ error: '월드컵 데이터를 찾을 수 없습니다.' }, res.status);
+    }
+
+    const data = await res.json();
+    return c.json(data);
+  } catch (err) {
+    return c.json({ error: err.message }, 500);
+  }
+});
+
 export default drive;

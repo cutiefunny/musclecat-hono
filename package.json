@@ -17,6 +17,6 @@
     "hono": "^4.11.1"
   },
   "devDependencies": {
-    "wrangler": "^4.56.0"
+    "wrangler": "^4.171.1"
   }
 }

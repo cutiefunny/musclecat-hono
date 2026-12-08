@@ -13,16 +13,59 @@ drive.use(
   })
 );
 
-// TODO: 추후 권한 설정 도입 시 인증 미들웨어 복구/교체
-// drive.use('/admin/*', async (c, next) => {
-//   const authHeader = c.req.header('Authorization');
-//   const expected = `Bearer ${c.env.ADMIN_PASSWORD}`;
-//
-//   if (!authHeader || authHeader !== expected) {
-//     return c.json({ error: '관리자 비밀번호가 올바르지 않습니다.' }, 401);
-//   }
-//   await next();
-// });
+async function verifyFirebaseIdToken(env, idToken) {
+  const apiKey = env.FIREBASE_API_KEY;
+  if (!apiKey) {
+    throw new Error('FIREBASE_API_KEY is not configured');
+  }
+
+  const res = await fetch(
+    `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    }
+  );
+
+  if (!res.ok) {
+    return null;
+  }
+
+  const data = await res.json().catch(() => null);
+  const user = data?.users?.[0] || null;
+  if (!user?.localId) {
+    return null;
+  }
+
+  return {
+    uid: user.localId,
+    email: user.email || null,
+  };
+}
+
+// 로그인 사용자만 관리자 업로드/삭제 API 접근 허용
+drive.use('/admin/*', async (c, next) => {
+  const authHeader = c.req.header('Authorization') || '';
+  const match = authHeader.match(/^Bearer\s+(.+)$/i);
+  const idToken = match?.[1]?.trim();
+
+  if (!idToken) {
+    return c.json({ error: '로그인이 필요합니다.' }, 401);
+  }
+
+  try {
+    const user = await verifyFirebaseIdToken(c.env, idToken);
+    if (!user) {
+      return c.json({ error: '유효하지 않은 로그인 토큰입니다.' }, 401);
+    }
+
+    c.set('authUser', user);
+    await next();
+  } catch (err) {
+    return c.json({ error: err.message || '인증 처리 중 오류가 발생했습니다.' }, 500);
+  }
+});
 
 // Refresh Token으로 단기 Access Token 발급
 async function getAccessToken(env) {

@@ -29,13 +29,16 @@ async function verifyFirebaseIdToken(env, idToken) {
   );
 
   if (!res.ok) {
-    return null;
+    const errBody = await res.json().catch(() => null);
+    const reason = errBody?.error?.message || `HTTP ${res.status}`;
+    console.error('[Firebase Token Verify Failed]', { status: res.status, reason, errBody });
+    return { error: reason };
   }
 
   const data = await res.json().catch(() => null);
   const user = data?.users?.[0] || null;
   if (!user?.localId) {
-    return null;
+    return { error: 'USER_NOT_FOUND' };
   }
 
   return {
@@ -55,12 +58,15 @@ drive.use('/admin/*', async (c, next) => {
   }
 
   try {
-    const user = await verifyFirebaseIdToken(c.env, idToken);
-    if (!user) {
-      return c.json({ error: '유효하지 않은 로그인 토큰입니다.' }, 401);
+    const result = await verifyFirebaseIdToken(c.env, idToken);
+    if (!result || result.error) {
+      return c.json(
+        { error: '유효하지 않은 로그인 토큰입니다.', detail: result?.error || 'UNKNOWN' },
+        401
+      );
     }
 
-    c.set('authUser', user);
+    c.set('authUser', result);
     await next();
   } catch (err) {
     return c.json({ error: err.message || '인증 처리 중 오류가 발생했습니다.' }, 500);

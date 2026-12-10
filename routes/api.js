@@ -4,6 +4,7 @@ import { getDocument, listDocuments } from '../firestore.js'
 import { sendSolapiMessage } from '../solapi.js'
 import { createAIClient, generateJson, LLM_CONFIG, LLM_LITE_MODEL, LLM_MODEL } from '../services/ai.js'
 import { buildMatchedDocuments, compactProducts, getProductNames, getProductsSnapshot } from '../services/products.js'
+import { collectNews, getEinkNews } from '../services/news.js'
 
 const api = new Hono()
 
@@ -308,5 +309,35 @@ api.post('/chat/stream', async (c) => {
     }
   })
 })
+
+async function handleCollectNews(c) {
+  try {
+    const result = await collectNews(c.env)
+    return c.json(result)
+  } catch (err) {
+    console.error('[news/collect]', err)
+    return c.json({ result: 'fail', message: err.message }, err.status || 500)
+  }
+}
+
+api.get('/news/collect', handleCollectNews)
+api.post('/news/collect', handleCollectNews)
+
+async function handleGetNews(c) {
+  try {
+    const body = c.req.method === 'POST' ? await c.req.json().catch(() => ({})) : {}
+    const category = body.category ?? c.req.query('category')
+    const rawLimit = body.limit ?? c.req.query('limit')
+    const limit = rawLimit ? parseInt(rawLimit, 10) : 20
+    const result = await getEinkNews(c.env, { category, limit: Number.isNaN(limit) ? 20 : limit })
+    return c.json(result)
+  } catch (err) {
+    console.error('[news]', err)
+    return c.json({ result: 'fail', message: err.message }, err.status || 500)
+  }
+}
+
+api.get('/news', handleGetNews)
+api.post('/news', handleGetNews)
 
 export default api

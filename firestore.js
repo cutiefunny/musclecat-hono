@@ -122,3 +122,67 @@ export async function getDocument(env, collection, docId) {
   return parseFirestoreDocument(doc)
 }
 
+function toFirestoreValue(value) {
+  if (value === null || value === undefined) return { nullValue: null }
+  if (typeof value === 'boolean') return { booleanValue: value }
+  if (typeof value === 'number') {
+    return Number.isInteger(value) ? { integerValue: String(value) } : { doubleValue: value }
+  }
+  if (value instanceof Date) return { timestampValue: value.toISOString() }
+  if (typeof value === 'string') return { stringValue: value }
+  if (Array.isArray(value)) {
+    return { arrayValue: { values: value.map(toFirestoreValue) } }
+  }
+  if (typeof value === 'object') {
+    return { mapValue: { fields: toFirestoreFields(value) } }
+  }
+  return { stringValue: String(value) }
+}
+
+function toFirestoreFields(data = {}) {
+  const fields = {}
+  for (const [key, val] of Object.entries(data)) {
+    if (val !== undefined) {
+      fields[key] = toFirestoreValue(val)
+    }
+  }
+  return fields
+}
+
+export async function createDocument(env, collection, data) {
+  const { projectId, apiKey } = getFirestoreConfig(env)
+  const url = `${FIRESTORE_BASE}/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/${encodeURIComponent(collection)}?key=${encodeURIComponent(apiKey)}`
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ fields: toFirestoreFields(data) }),
+  })
+
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    const message = body?.error?.message || `Firestore error (${res.status})`
+    const err = new Error(message)
+    err.status = res.status
+    throw err
+  }
+
+  const doc = await res.json()
+  return parseFirestoreDocument(doc)
+}
+
+export async function deleteDocument(env, collection, docId) {
+  const { projectId, apiKey } = getFirestoreConfig(env)
+  const url = `${FIRESTORE_BASE}/projects/${encodeURIComponent(projectId)}/databases/(default)/documents/${encodeURIComponent(collection)}/${encodeURIComponent(docId)}?key=${encodeURIComponent(apiKey)}`
+
+  const res = await fetch(url, { method: 'DELETE' })
+  if (!res.ok && res.status !== 404) {
+    const body = await res.json().catch(() => ({}))
+    const message = body?.error?.message || `Firestore error (${res.status})`
+    const err = new Error(message)
+    err.status = res.status
+    throw err
+  }
+  return true
+}
+

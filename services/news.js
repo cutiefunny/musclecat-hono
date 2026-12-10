@@ -230,19 +230,26 @@ export async function collectNews(env) {
   }
 }
 
+const KST_OFFSET_MS = 9 * 60 * 60 * 1000
+
+function toKstDate(dateValue) {
+  const ms = dateValue ? new Date(dateValue).getTime() : Date.now()
+  return new Date(ms + KST_OFFSET_MS)
+}
+
 function formatNewsTime(dateValue) {
-  const dateObj = dateValue ? new Date(dateValue) : new Date()
-  const now = new Date()
+  const kstDate = toKstDate(dateValue)
+  const kstNow = toKstDate()
   const isToday =
-    dateObj.getFullYear() === now.getFullYear() &&
-    dateObj.getMonth() === now.getMonth() &&
-    dateObj.getDate() === now.getDate()
+    kstDate.getUTCFullYear() === kstNow.getUTCFullYear() &&
+    kstDate.getUTCMonth() === kstNow.getUTCMonth() &&
+    kstDate.getUTCDate() === kstNow.getUTCDate()
 
   const pad = (n) => String(n).padStart(2, '0')
   if (isToday) {
-    return `${pad(dateObj.getHours())}:${pad(dateObj.getMinutes())}`
+    return `${pad(kstDate.getUTCHours())}:${pad(kstDate.getUTCMinutes())}`
   }
-  return `${pad(dateObj.getMonth() + 1)}-${pad(dateObj.getDate())}`
+  return `${pad(kstDate.getUTCMonth() + 1)}-${pad(kstDate.getUTCDate())}`
 }
 
 export async function getEinkNews(env, { category, limit = 20 } = {}) {

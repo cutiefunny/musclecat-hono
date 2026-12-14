@@ -104,6 +104,18 @@ api.post('/answer', async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const prompt = parsePromptRequest(body)
   const reqCategory = body?.category
+  const rawHistory = Array.isArray(body?.history) ? body.history.slice(-10) : []
+  const historyText = rawHistory
+    .map((item) => {
+      if (typeof item === 'string') return item.trim()
+      if (item && typeof item.text === 'string') {
+        const sender = item.sender ? `${item.sender}: ` : ''
+        return `${sender}${item.text.trim()}`
+      }
+      return ''
+    })
+    .filter(Boolean)
+    .join('\n')
 
   if (!prompt) {
     return c.json({ error: 'prompt is required' }, 400)
@@ -167,6 +179,7 @@ api.post('/answer', async (c) => {
       '- etc: 위 5가지에 해당하지 않는 기타 입력',
       '응답은 반드시 다음 JSON 형식으로만 출력하세요: {"category": "hello", "reason": "분류 이유"}',
       '',
+      ...(historyText ? ['최근 대화 내역:', historyText, ''] : []),
       `사용자 입력: ${prompt}`,
     ].join('\n'),
     fallback: { category: 'etc', reason: '' },
@@ -192,7 +205,9 @@ api.post('/answer', async (c) => {
     })
   }
 
-  let answerContents = prompt
+  let answerContents = historyText
+    ? ['최근 대화 내역을 참고해서 마지막 손님 질문에 맥락에 맞게 답변해줘.', '', '최근 대화 내역:', historyText, '', `마지막 손님 질문: ${prompt}`].join('\n')
+    : prompt
   if (category === 'what') {
     const { documents = [] } = await getProductsSnapshot(c.env)
     answerContents = [
@@ -200,6 +215,7 @@ api.post('/answer', async (c) => {
       '목록에 없는 제품은 없다고 솔직하게 말해줘.',
       '',
       `제품 목록: ${JSON.stringify(compactProducts(documents))}`,
+      ...(historyText ? ['', '최근 대화 내역:', historyText] : []),
       `손님 질문: ${prompt}`,
     ].join('\n')
   }

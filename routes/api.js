@@ -40,19 +40,10 @@ api.get('/products', async (c) => {
   }
 })
 
-api.post('/product', async (c) => {
-  const body = await c.req.json().catch(() => ({}))
-  const prompt = parsePromptRequest(body)
-  if (!prompt) {
-    return c.json({ error: 'prompt is required' }, 400)
-  }
-
-  const { ai, error } = aiOrError(c)
-  if (error) return error
-
-  const { documents = [], fields = [] } = await getProductsSnapshot(c.env)
+async function findMatchingProducts(ai, env, queryText) {
+  const { documents = [], fields = [] } = await getProductsSnapshot(env)
   if (documents.length === 0) {
-    return c.json({ prompt, count: 0, products: [] })
+    return { targetProduct: queryText, reason: '', products: [] }
   }
 
   const productNames = getProductNames(documents, fields)
@@ -63,13 +54,13 @@ api.post('/product', async (c) => {
       '사용자 요청(prompt)에서 찾고자 하는 핵심 제품명을 추출하세요.',
       '응답은 반드시 다음 JSON 형식으로만 출력하세요: {"targetProduct": "추출한 제품명"}',
       '',
-      `사용자 요청: ${prompt}`,
+      `사용자 요청: ${queryText}`,
     ].join('\n'),
     fallback: { targetProduct: '' },
   })
 
-  const targetProduct = (extracted.targetProduct || '').trim() || prompt
-  console.log('[1단계 - 제품명 추출 결과]', { prompt, targetProduct })
+  const targetProduct = (extracted.targetProduct || '').trim() || queryText
+  console.log('[1단계 - 제품명 추출 결과]', { queryText, targetProduct })
 
   const parsed = await generateJson(ai, {
     model: LLM_LITE_MODEL,
@@ -87,12 +78,26 @@ api.post('/product', async (c) => {
 
   const matchedNames = Array.isArray(parsed.matchedNames) ? [...new Set(parsed.matchedNames.map(String))] : []
   const matchedProducts = buildMatchedDocuments(documents, matchedNames)
+  return { targetProduct, reason: parsed.reason || '', products: matchedProducts }
+}
+
+api.post('/product', async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  const prompt = parsePromptRequest(body)
+  if (!prompt) {
+    return c.json({ error: 'prompt is required' }, 400)
+  }
+
+  const { ai, error } = aiOrError(c)
+  if (error) return error
+
+  const { targetProduct, reason, products: matchedProducts } = await findMatchingProducts(ai, c.env, prompt)
 
   const responseBody = {
     prompt,
     targetProduct,
     count: matchedProducts.length,
-    reason: parsed.reason || '',
+    reason,
     products: matchedProducts,
   }
   console.log('[최종 응답]', responseBody)
@@ -209,6 +214,20 @@ api.post('/answer', async (c) => {
     ? ['최근 대화 내역을 참고해서 마지막 손님 질문에 맥락에 맞게 답변해줘.', '', '최근 대화 내역:', historyText, '', `마지막 손님 질문: ${prompt}`].join('\n')
     : prompt
   if (category === 'what') {
+    if (historyText) {
+      const { products: matchedProducts } = await findMatchingProducts(ai, c.env, `${historyText}\n${prompt}`)
+      if (matchedProducts.length > 0) {
+        return c.json({
+          prompt,
+          category,
+          reason: judged.reason || '',
+          products: matchedProducts,
+          productDisplayMode: 'price',
+          answer: '',
+        })
+      }
+    }
+
     const { documents = [] } = await getProductsSnapshot(c.env)
     answerContents = [
       '아래는 우리 소품점에서 실제로 판매 중인 제품 목록(JSON)이야. 이 목록을 참고해서 손님의 질문에 정확하게 답변해.',

@@ -14,8 +14,9 @@ const MUSE_SOURCES = {
 // 기본 노출 소스 키 목록 (Firestore 문서 생성 전에도 latest_seq: 0으로 일관된 응답 보장)
 const DEFAULT_SOURCE_KEYS = ['chatbot_messages']
 
-// 워커 인스턴스 내 마지막 정상 시퀀스 캐시 (단조 증가 보장 + 장애 시 마지막 값 유지)
+// 워커 인스턴스 내 마지막 정상 시퀀스 및 최신 메시지 캐시 (단조 증가 보장 + 장애 시 마지막 값 유지)
 const lastKnownSeq = new Map()
+const lastKnownMessage = new Map()
 
 function computeSourcesEtag(sources) {
   const keys = Object.keys(sources).sort()
@@ -78,8 +79,8 @@ function updateMonotonicSeq(sourceKey, candidate) {
 }
 
 /**
- * Firestore의 `muse_events/counters` 문서에서 소스별 latest_seq를 조회 (선택적)
- * 문서 구조 예: { app1_messages: 1523, app1_updates: 87, ... }
+ * Firestore의 `muse_events/counters` 문서에서 소스별 latest_seq 및 latest_message를 조회
+ * 문서 구조 예: { chatbot_messages: 15, chatbot_messages_latest_message: "안녕하세요!" }
  */
 async function fetchFirestoreCounters(env) {
   if (!env?.FIREBASE_PROJECT_ID || !env?.FIREBASE_API_KEY) {
@@ -87,18 +88,26 @@ async function fetchFirestoreCounters(env) {
   }
 
   const doc = await getDocument(env, 'muse_events', 'counters')
-  if (!doc) return {}
+  if (!doc) return { counters: {}, messages: {} }
 
   const metaKeys = new Set(['id', 'createTime', 'updateTime'])
   const counters = {}
+  const messages = {}
   for (const [key, val] of Object.entries(doc)) {
     if (metaKeys.has(key)) continue
+    if (key.endsWith('_latest_message')) {
+      const sourceKey = key.slice(0, -'_latest_message'.length)
+      if (sourceKey && typeof val === 'string') {
+        messages[sourceKey] = val
+      }
+      continue
+    }
     const seq = toNonNegativeInt(val)
     if (seq !== null) {
       counters[key] = seq
     }
   }
-  return counters
+  return { counters, messages }
 }
 
 /**
@@ -128,8 +137,16 @@ export async function getMuseEventsSnapshot(env) {
   }
 
   if (firestoreCounters) {
-    for (const [key, seq] of Object.entries(firestoreCounters)) {
-      sources[key] = { latest_seq: updateMonotonicSeq(key, seq) }
+    const { counters = {}, messages = {} } = firestoreCounters
+    for (const [key, msg] of Object.entries(messages)) {
+      lastKnownMessage.set(key, msg)
+    }
+    for (const [key, seq] of Object.entries(counters)) {
+      const entry = { latest_seq: updateMonotonicSeq(key, seq) }
+      if (lastKnownMessage.has(key)) {
+        entry.latest_message = lastKnownMessage.get(key)
+      }
+      sources[key] = entry
     }
   }
 
@@ -172,12 +189,20 @@ export async function getMuseEventsSnapshot(env) {
   // 3) 기본 소스 키 및 이전 캐시에만 남아있는 키 유지 (문서 생성 전/삭제/일시 장애 시에도 키와 마지막 값 유지)
   for (const key of DEFAULT_SOURCE_KEYS) {
     if (!(key in sources)) {
-      sources[key] = { latest_seq: updateMonotonicSeq(key, 0) }
+      const entry = { latest_seq: updateMonotonicSeq(key, 0) }
+      if (lastKnownMessage.has(key)) {
+        entry.latest_message = lastKnownMessage.get(key)
+      }
+      sources[key] = entry
     }
   }
   for (const [key, seq] of lastKnownSeq.entries()) {
     if (!(key in sources)) {
-      sources[key] = { latest_seq: seq }
+      const entry = { latest_seq: seq }
+      if (lastKnownMessage.has(key)) {
+        entry.latest_message = lastKnownMessage.get(key)
+      }
+      sources[key] = entry
     }
   }
 

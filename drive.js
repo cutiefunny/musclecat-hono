@@ -95,14 +95,26 @@ async function getAccessToken(env) {
   return data.access_token;
 }
 
-// 1. 공개 파일 목록 조회 (GET /api/files)
+// 1. 파일 목록 조회 (GET /api/files) - 로그인 시 본인 private + 전체 public, 비로그인 시 public만
 drive.get('/files', async (c) => {
   try {
     const accessToken = await getAccessToken(c.env);
     const folderId = c.env.GOOGLE_DRIVE_FOLDER_ID;
 
+    // 선택적 로그인 확인 (Authorization 헤더가 있으면 본인 private 파일 포함)
+    let authUid = '';
+    const authHeader = c.req.header('Authorization') || '';
+    const match = authHeader.match(/^Bearer\s+(.+)$/i);
+    const idToken = match?.[1]?.trim();
+    if (idToken) {
+      const verified = await verifyFirebaseIdToken(c.env, idToken).catch(() => null);
+      authUid = verified?.uid || verified?.user?.uid || '';
+    }
+
     const query = encodeURIComponent(`'${folderId}' in parents and trashed = false`);
-    const fields = encodeURIComponent('nextPageToken, files(id, name, size, mimeType, modifiedTime)');
+    const fields = encodeURIComponent(
+      'nextPageToken, files(id, name, size, mimeType, modifiedTime, appProperties)'
+    );
     const baseUrl = `https://www.googleapis.com/drive/v3/files?q=${query}&fields=${fields}&orderBy=modifiedTime%20desc&pageSize=1000`;
 
     const aboutPromise = fetch('https://www.googleapis.com/drive/v3/about?fields=storageQuota', {
@@ -131,6 +143,18 @@ drive.get('/files', async (c) => {
       pageToken = data.nextPageToken || '';
     } while (pageToken);
 
+    const visibleFiles = allFiles
+      .filter((f) => {
+        const isPrivate = f.appProperties?.visibility === 'private';
+        if (!isPrivate) return true;
+        return Boolean(authUid) && f.appProperties?.ownerUid === authUid;
+      })
+      .map((f) => ({
+        ...f,
+        visibility: f.appProperties?.visibility === 'private' ? 'private' : 'public',
+        ownerUid: f.appProperties?.ownerUid || '',
+      }));
+
     const aboutRes = await aboutPromise;
     let storageQuota = null;
     if (aboutRes && aboutRes.ok) {
@@ -138,7 +162,7 @@ drive.get('/files', async (c) => {
       storageQuota = aboutData?.storageQuota || null;
     }
 
-    return c.json({ files: allFiles, storageQuota });
+    return c.json({ files: visibleFiles, storageQuota });
   } catch (err) {
     return c.json({ error: err.message }, 500);
   }
@@ -147,10 +171,15 @@ drive.get('/files', async (c) => {
 // 2. Resumable Upload 세션 URL 발급 (POST /api/admin/upload-init)
 drive.post('/admin/upload-init', async (c) => {
   try {
-    const { fileName, mimeType, origin } = await c.req.json();
+    const { fileName, mimeType, origin, visibility } = await c.req.json();
     if (!fileName) {
       return c.json({ error: 'fileName이 필요합니다.' }, 400);
     }
+
+    const authUser = c.get('authUser');
+    const ownerUid = authUser?.uid || authUser?.user?.uid || '';
+    const ownerEmail = authUser?.email || authUser?.user?.email || '';
+    const normalizedVisibility = visibility === 'public' ? 'public' : 'private';
 
     const accessToken = await getAccessToken(c.env);
     const folderId = c.env.GOOGLE_DRIVE_FOLDER_ID;
@@ -173,6 +202,11 @@ drive.post('/admin/upload-init', async (c) => {
         body: JSON.stringify({
           name: fileName,
           parents: [folderId],
+          appProperties: {
+            visibility: normalizedVisibility,
+            ownerUid,
+            ownerEmail,
+          },
         }),
       }
     );

@@ -2,6 +2,7 @@ import { Hono } from 'hono'
 import { cors } from 'hono/cors'
 import drive from './drive.js'
 import api from './routes/api.js'
+import muse from './routes/muse.js'
 import { collectNews } from './services/news.js'
 
 const app = new Hono()
@@ -10,6 +11,7 @@ app.use('/*', cors())
 
 app.route('/api', drive)
 app.route('/api', api)
+app.route('/api/muse', muse)
 
 app.get('/', (c) => c.json({ message: 'musclecat backend api server' }))
 app.get('/test', (c) => c.json({ result: 'continue!' }))

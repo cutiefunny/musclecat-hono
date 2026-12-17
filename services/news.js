@@ -252,6 +252,86 @@ function formatNewsTime(dateValue) {
   return `${pad(kstDate.getUTCMonth() + 1)}-${pad(kstDate.getUTCDate())}`
 }
 
+export async function ingestMuseNews(env, articles) {
+  if (!Array.isArray(articles) || articles.length === 0) {
+    const err = new Error('articles 배열이 필요합니다.')
+    err.status = 400
+    throw err
+  }
+
+  const allDocs = await listAllDocuments(env, COLLECTION_NAME)
+  const now = new Date()
+  const cutoffMs = now.getTime() - 24 * 60 * 60 * 1000
+
+  const existingLinks = new Set()
+  const existingTitles = []
+
+  for (const doc of allDocs) {
+    const createdMs = doc.createdAt ? new Date(doc.createdAt).getTime() : 0
+    if (createdMs && createdMs < cutoffMs) {
+      await deleteDocument(env, COLLECTION_NAME, doc.id).catch((err) => {
+        console.error(`[ingestMuseNews] Delete failed (${doc.id}):`, err?.message || err)
+      })
+      continue
+    }
+    if (doc.originalLink) existingLinks.add(doc.originalLink)
+    if (doc.title) existingTitles.push(doc.title)
+  }
+
+  let saved = 0
+  let skipped = 0
+
+  for (const raw of articles) {
+    const title = typeof raw?.title === 'string' ? raw.title.trim() : ''
+    const summary = typeof raw?.summary === 'string' ? raw.summary.trim() : ''
+    if (!title || !summary) {
+      skipped++
+      continue
+    }
+
+    const originalLink = typeof raw?.originalLink === 'string' ? raw.originalLink.trim() : ''
+    if (originalLink && existingLinks.has(originalLink)) {
+      skipped++
+      continue
+    }
+
+    const isDupTitle = existingTitles.some(
+      (t) => t === title || getSimilarity(t, title) >= 0.55
+    )
+    if (isDupTitle) {
+      skipped++
+      continue
+    }
+
+    const category = typeof raw?.category === 'string' && raw.category.trim() ? raw.category.trim() : 'general'
+    const sourceName = typeof raw?.sourceName === 'string' && raw.sourceName.trim() ? raw.sourceName.trim() : 'muse'
+    const publishedAt = raw?.publishedAt && !Number.isNaN(new Date(raw.publishedAt).getTime())
+      ? new Date(raw.publishedAt)
+      : now
+
+    await createDocument(env, COLLECTION_NAME, {
+      category,
+      sourceName,
+      title,
+      summary,
+      originalLink,
+      publishedAt,
+      createdAt: now,
+    })
+
+    if (originalLink) existingLinks.add(originalLink)
+    existingTitles.push(title)
+    saved++
+  }
+
+  return {
+    result: 'success',
+    received: articles.length,
+    saved,
+    skipped,
+  }
+}
+
 export async function getEinkNews(env, { category, limit = 20 } = {}) {
   const docs = await listAllDocuments(env, COLLECTION_NAME)
   if (docs.length === 0) {

@@ -3,7 +3,6 @@ import { cors } from 'hono/cors'
 import drive from './drive.js'
 import api from './routes/api.js'
 import muse from './routes/muse.js'
-import { collectNews } from './services/news.js'
 
 const app = new Hono()
 
@@ -24,7 +23,5 @@ app.onError((err, c) => {
 
 export default {
   fetch: (req, env, ctx) => app.fetch(req, env, ctx),
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(collectNews(env))
-  }
+  async scheduled(event, env, ctx) { }
 }
